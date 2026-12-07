@@ -8801,28 +8801,7 @@ fn harvest_data_relocations(
             == (object::RelocationFlags::Elf {
                 r_type: object::elf::R_RISCV_PCREL_HI20,
             })
-            && section_name == ".polkavm_dyn_export"
-        {
-            println!("ex rel ins dyn");
-            relocations.insert(
-                SectionTarget {
-                    section_index: section.index(),
-                    offset: relative_address,
-                },
-                RelocationKind::Abs {
-                    target,
-                    size: RelocationSize::U64,
-                },
-            );
-
-            continue;
-        }
-
-        if relocation.flags()
-            == (object::RelocationFlags::Elf {
-                r_type: object::elf::R_RISCV_PCREL_HI20,
-            })
-            && section_name == ".polkavm_dyn_import"
+            && section_name == ".polkavm_imports"
         {
             println!("ex rel insi");
             relocations.insert(
@@ -9875,7 +9854,7 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
     let mut sections_metadata = Vec::new();
     let mut sections_metadata_dyn = Vec::new();
     let mut sections_exports = Vec::new();
-    let mut sections_exports_dyn = Vec::new();
+    let mut sections_imports = Vec::new();
     let mut sections_min_stack_size = Vec::new();
     let mut sections_other = Vec::new();
 
@@ -9950,8 +9929,8 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
             sections_metadata_dyn.push(section.index());
         } else if name == ".polkavm_exports" {
             sections_exports.push(section.index());
-        } else if name == ".polkavm_dyn_export" {
-            sections_exports_dyn.push(section.index());
+        } else if name == ".polkavm_imports" {
+            sections_imports.push(section.index());
         } else if name == ".polkavm_min_stack_size" {
             sections_min_stack_size.push(section.index());
         } else if name == ".eh_frame" || name == ".got" || name == ".dynsym" || name == ".dynstr" || name == ".dynamic" {
@@ -10016,8 +9995,9 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
         .chain(sections_bss.iter()) // Shouldn't need relocations, but just in case.
         .chain(sections_other.iter())
         .chain(sections_metadata.iter())
+        .chain(sections_metadata_dyn.iter())
         .chain(sections_exports.iter())
-        .chain(sections_exports_dyn.iter())
+        .chain(sections_imports.iter())
         .copied();
 
     let mut relocations = BTreeMap::new();
@@ -10034,7 +10014,6 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
 
     let exports = sections_exports
         .iter()
-        .chain(sections_exports_dyn.iter())
         .map(|&section_index| {
             let section = elf.section_by_index(section_index);
             extract_exports(&elf, &relocations, section)
@@ -10086,7 +10065,7 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
 
     {
         let strip_relocations_for_sections: HashSet<_> =
-            sections_metadata.iter().copied().chain(sections_exports.iter().copied()).chain(sections_exports_dyn.iter().copied()).collect();
+            sections_metadata.iter().copied().chain(sections_exports.iter().copied()).chain(sections_imports.iter().copied()).chain(sections_metadata_dyn.iter().copied()).collect();
 
         relocations.retain(|relocation_target, _| !strip_relocations_for_sections.contains(&relocation_target.section_index));
     }
