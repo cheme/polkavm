@@ -592,10 +592,10 @@ pub trait EntryPoint {
 
 impl<'a> EntryPoint for &'a str {
     fn get(self, exports: &LookupMap<Vec<u8>, ProgramCounter>) -> Result<ProgramCounter, String> {
-        exports
-            .get(self.as_bytes())
-            .copied()
-            .ok_or_else(|| format!("export not found: '{self}'"))
+        exports.get(self.as_bytes()).copied().ok_or_else(|| {
+            println!("this");
+            format!("export not found: '{self}'")
+        })
     }
 }
 

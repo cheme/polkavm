@@ -14,7 +14,12 @@ fn main() {
     let mut linker: Linker = Linker::new();
 
     // Define a host function.
-    linker.define_typed("get_third_number", || -> u32 { 100 }).unwrap();
+    linker
+        .define_typed("get_third_number", || -> u32 {
+            println!("call in");
+            100
+        })
+        .unwrap();
 
     // Link the host functions with the module.
     let instance_pre = linker.instantiate_pre(&module).unwrap();
@@ -24,9 +29,9 @@ fn main() {
 
     // Grab the function and call it.
     println!("Calling into the guest program (high level):");
-    let result = instance
-        .call_typed_and_get_result::<u32, (u32, u32)>(&mut (), "add_numbers", (1, 10))
-        .unwrap();
+    let result = instance.call_typed_and_get_result::<u32, (u32, u32)>(&mut (), "add_numbers", (1, 10));
+    println!("Result: {:?}", result);
+    let result = result.unwrap();
     println!("  1 + 10 + 100 = {result}");
 
     // Low-level API.

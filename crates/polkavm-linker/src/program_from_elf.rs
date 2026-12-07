@@ -1509,6 +1509,11 @@ fn parse_extern_metadata_impl(
     target: SectionTarget,
 ) -> Result<ExternMetadata, String> {
     let section = elf.section_by_index(target.section_index);
+
+    if section.name() == ".polkavm_metadata_dyn" {
+        return parse_extern_metadata_dyn_impl( section, target);
+    }
+
     let mut b = polkavm_common::elf::Reader::from(section.data());
 
     // Skip `sh_offset` bytes:
@@ -1576,6 +1581,61 @@ fn parse_extern_metadata_impl(
     Ok(ExternMetadata {
         index,
         symbol: symbol.to_owned(),
+        input_regs,
+        output_regs,
+    })
+}
+
+// TODO @cheme replace all dyn by varlen
+fn parse_extern_metadata_dyn_impl(
+    section: &Section,
+    target: SectionTarget,
+) -> Result<ExternMetadata, String> {
+println!("parsing targ {:?}", target);
+
+    let mut b = polkavm_common::elf::Reader::from(section.data());
+
+    // Skip `sh_offset` bytes:
+    let _ = b.read(target.offset as usize)?;
+
+    let version = b.read_byte()?;
+println!("parsing version {:?}", version);
+    if version != 1  {
+        return Err(format!("unsupported extern dyn metadata version: '{version}' (expected '1' or '2')"));
+    }
+    log::error!("read ver {:?}", version);
+
+    let flags = b.read_u32()?;
+    let symbol_length = b.read_u32()?;
+    let mut symbol = Vec::new();
+    for _ in 0..symbol_length {
+        symbol.push(b.read_byte()?);
+    }
+    log::error!("symbl {:?} {:?}", symbol_length, symbol);
+    let input_regs = b.read_byte()?;
+    if input_regs as usize > Reg::INPUT_REGS.len() {
+        return Err(format!("too many input registers: {input_regs}"));
+    }
+
+    let output_regs = b.read_byte()?;
+    if output_regs as usize > Reg::OUTPUT_REGS.len() {
+        return Err(format!("too many output registers: {output_regs}"));
+    }
+
+    let mut index: Option<u32> = None;
+        let has_index = b.read_byte()?;
+        if has_index > 0 {
+         index = Some( b.read_u32()?);
+        }
+        log::error!("ind {:?}", index);
+
+    if flags != 0 {
+        return Err(format!("found unsupported flags: 0x{flags:x}"));
+    }
+
+    Ok(ExternMetadata {
+        index,
+        symbol,
         input_regs,
         output_regs,
     })
@@ -8722,6 +8782,49 @@ fn harvest_data_relocations(
             })
             && section_name == ".polkavm_exports"
         {
+            println!("ex rel ins");
+            relocations.insert(
+                SectionTarget {
+                    section_index: section.index(),
+                    offset: relative_address,
+                },
+                RelocationKind::Abs {
+                    target,
+                    size: RelocationSize::U64,
+                },
+            );
+
+            continue;
+        }
+
+        if relocation.flags()
+            == (object::RelocationFlags::Elf {
+                r_type: object::elf::R_RISCV_PCREL_HI20,
+            })
+            && section_name == ".polkavm_dyn_export"
+        {
+            println!("ex rel ins dyn");
+            relocations.insert(
+                SectionTarget {
+                    section_index: section.index(),
+                    offset: relative_address,
+                },
+                RelocationKind::Abs {
+                    target,
+                    size: RelocationSize::U64,
+                },
+            );
+
+            continue;
+        }
+
+        if relocation.flags()
+            == (object::RelocationFlags::Elf {
+                r_type: object::elf::R_RISCV_PCREL_HI20,
+            })
+            && section_name == ".polkavm_dyn_import"
+        {
+            println!("ex rel insi");
             relocations.insert(
                 SectionTarget {
                     section_index: section.index(),
@@ -8787,7 +8890,6 @@ fn harvest_data_relocations(
                 object::elf::R_RISCV_SUB64 => ("R_RISCV_SUB64", Kind::Mut(MutOp::Sub, RelocationSize::U64, target)),
                 object::elf::R_RISCV_SET_ULEB128 => ("R_RISCV_SET_ULEB128", Kind::SetUleb128 { target }),
                 object::elf::R_RISCV_SUB_ULEB128 => ("R_RISCV_SUB_ULEB128", Kind::SubUleb128 { target }),
-
                 _ => {
                     return Err(ProgramFromElfError::other(format!(
                         "unsupported relocation in data section '{section_name}': {relocation:?}"
@@ -9771,7 +9873,9 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
     let mut sections_bss = Vec::new();
     let mut sections_code = Vec::new();
     let mut sections_metadata = Vec::new();
+    let mut sections_metadata_dyn = Vec::new();
     let mut sections_exports = Vec::new();
+    let mut sections_exports_dyn = Vec::new();
     let mut sections_min_stack_size = Vec::new();
     let mut sections_other = Vec::new();
 
@@ -9842,8 +9946,12 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
             sections_code.push(section.index());
         } else if name == ".polkavm_metadata" {
             sections_metadata.push(section.index());
+        } else if name == ".polkavm_metadata_dyn" {
+            sections_metadata_dyn.push(section.index());
         } else if name == ".polkavm_exports" {
             sections_exports.push(section.index());
+        } else if name == ".polkavm_dyn_export" {
+            sections_exports_dyn.push(section.index());
         } else if name == ".polkavm_min_stack_size" {
             sections_min_stack_size.push(section.index());
         } else if name == ".eh_frame" || name == ".got" || name == ".dynsym" || name == ".dynstr" || name == ".dynamic" {
@@ -9909,6 +10017,7 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
         .chain(sections_other.iter())
         .chain(sections_metadata.iter())
         .chain(sections_exports.iter())
+        .chain(sections_exports_dyn.iter())
         .copied();
 
     let mut relocations = BTreeMap::new();
@@ -9925,6 +10034,7 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
 
     let exports = sections_exports
         .iter()
+        .chain(sections_exports_dyn.iter())
         .map(|&section_index| {
             let section = elf.section_by_index(section_index);
             extract_exports(&elf, &relocations, section)
@@ -9976,7 +10086,7 @@ fn program_from_elf_internal(config: Config, isa: TargetInstructionSet, mut elf:
 
     {
         let strip_relocations_for_sections: HashSet<_> =
-            sections_metadata.iter().copied().chain(sections_exports.iter().copied()).collect();
+            sections_metadata.iter().copied().chain(sections_exports.iter().copied()).chain(sections_exports_dyn.iter().copied()).collect();
 
         relocations.retain(|relocation_target, _| !strip_relocations_for_sections.contains(&relocation_target.section_index));
     }
