@@ -14,10 +14,16 @@ fn main() {
     let mut linker: Linker = Linker::new();
 
     // Define a host function.
+    linker.define_typed("get_third_number", || -> u32 { 100 }).unwrap();
+
     linker
-        .define_typed("get_third_number", || -> u32 {
-            println!("call in");
-            100
+        .define_typed("get_fourth_number", |threshold: u32| -> u32 {
+            let value = 50;
+            if value > threshold {
+                threshold
+            } else {
+                value
+            }
         })
         .unwrap();
 
@@ -64,4 +70,12 @@ fn main() {
     }
 
     println!("  1 + 10 + 100 = {}", instance.reg(Reg::A0));
+
+    // Grab the function and call it.
+    println!("Calling into the guest program and rem(high level):");
+    let mut instance = instance_pre.instantiate().unwrap();
+    let result = instance.call_typed_and_get_result::<u32, (u32, u32, u32)>(&mut (), "add_rem_numbers", (1, 10, 31));
+    println!("Result: {:?}", result);
+    let result = result.unwrap();
+    println!("  1 + 10 + 100 - min(31, 50) = {result}");
 }
