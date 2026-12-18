@@ -1,0 +1,10 @@
+[package]
+name = "jam-render-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+env_logger = { version = "0.10.0", default-features = false }
+jam-codec = { version = "0.1.2", features = ["derive"] }
+polkavm = { path = "../../crates/polkavm" }

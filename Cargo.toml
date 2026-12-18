@@ -20,6 +20,7 @@ members = [
     "examples/quake",
     "examples/hello-world",
     "examples/slh-dsa-verify",
+    "examples/jam-render",
     "benches",
 ]
 
