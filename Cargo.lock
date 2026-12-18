@@ -1855,6 +1855,7 @@ dependencies = [
  "env_logger",
  "fips205",
  "jam-codec",
+ "log",
  "polkavm",
 ]
 

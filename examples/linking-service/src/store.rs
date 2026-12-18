@@ -5,7 +5,7 @@
 //! first 32 bytes, matching `blake2b_simd::State::new()` usage in jam_public.
 //! Keys map to tree indices via `tree_index_from_key`; leaves hash the value
 //! hash together with the key. Proofs are fixed-size sibling paths plus the
-//! value hash, matching `src/store.zig` in the Zig service.
+//! value hash, matching `src/example/store.zig` in the Zig service.
 
 use blake2b_simd::State as Blake2bState;
 use std::collections::BTreeMap;

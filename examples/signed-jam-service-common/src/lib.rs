@@ -91,6 +91,101 @@ pub struct HostState {
     pub output: Vec<u8>,
 }
 
+/// One native Rust host-function call observed while driving the linked guest
+/// services. The trace records calls in execution order so each scenario can
+/// assert that the guest took the expected path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCall {
+    /// The service called the `slh_dsa_verify` host function.
+    Verify { msg_len: usize, verified: u32 },
+    /// The service entered the `jam_render_signed_ext` host function.
+    RenderSigned { signed_len: usize, format: u32 },
+    /// The renderer called `corevm_yield_console_data_ext`.
+    Console { stream: u32, len: usize },
+    /// The `jam_render_signed_ext` host function returned to the service.
+    RenderSignedReturned { status: u32 },
+}
+
+type HostTrace = Arc<Mutex<Vec<HostCall>>>;
+
+fn take_trace(trace: &HostTrace) -> Vec<HostCall> {
+    std::mem::take(&mut *trace.lock().unwrap())
+}
+
+fn describe_trace(trace: &[HostCall]) -> String {
+    let mut out = String::from("[");
+    let mut first = true;
+    let mut index = 0;
+    while index < trace.len() {
+        if !first {
+            out.push_str(", ");
+        }
+        first = false;
+        match &trace[index] {
+            HostCall::Verify { msg_len, verified } => {
+                out.push_str(&format!("Verify {{ msg_len: {msg_len}, verified: {verified} }}"));
+                index += 1;
+            }
+            HostCall::RenderSigned { signed_len, format } => {
+                out.push_str(&format!("RenderSigned {{ signed_len: {signed_len}, format: {format} }}"));
+                index += 1;
+            }
+            HostCall::Console { .. } => {
+                // Collapse a run of console writes into one entry.
+                let mut chunks = 0usize;
+                let mut bytes = 0usize;
+                while let Some(HostCall::Console { stream, len }) = trace.get(index) {
+                    assert_eq!(*stream, 1);
+                    chunks += 1;
+                    bytes += len;
+                    index += 1;
+                }
+                out.push_str(&format!("Console x{chunks} ({bytes} bytes)"));
+            }
+            HostCall::RenderSignedReturned { status } => {
+                out.push_str(&format!("RenderSignedReturned {{ status: {status} }}"));
+                index += 1;
+            }
+        }
+    }
+    out.push(']');
+    out
+}
+
+fn assert_verify_trace(trace: &[HostCall], msg_len: usize, verified: u32) {
+    assert_eq!(trace, &[HostCall::Verify { msg_len, verified }]);
+}
+
+fn assert_render_trace(trace: &[HostCall], signed_len: usize, format: u32, rendered_len: usize) {
+    assert!(trace.len() >= 2, "render trace too short: {}", describe_trace(trace));
+    assert_eq!(trace.first(), Some(&HostCall::RenderSigned { signed_len, format }));
+    assert_eq!(trace.last(), Some(&HostCall::RenderSignedReturned { status: 0 }));
+
+    let console_calls = &trace[1..trace.len() - 1];
+    assert!(!console_calls.is_empty(), "expected console host calls during render");
+    let mut console_bytes = 0usize;
+    for call in console_calls {
+        match call {
+            HostCall::Console { stream, len } => {
+                assert_eq!(*stream, 1);
+                assert!(*len > 0 && *len <= 256, "unexpected console chunk len {len}");
+                console_bytes += len;
+            }
+            other => panic!("unexpected call between render start and return: {other:?}"),
+        }
+    }
+    assert_eq!(
+        console_bytes, rendered_len,
+        "console chunk total does not match rendered output length"
+    );
+}
+
+fn assert_combined_trace(trace: &[HostCall], msg_len: usize, signed_len: usize, format: u32, rendered_len: usize) {
+    assert!(trace.len() >= 3, "combined trace too short: {}", describe_trace(trace));
+    assert_eq!(trace.first(), Some(&HostCall::Verify { msg_len, verified: 1 }));
+    assert_render_trace(&trace[1..], signed_len, format, rendered_len);
+}
+
 /// Load the three blobs, sign a jam-codec encoded `AuthParams` natively in
 /// Rust, and drive the service blob's exports through its linked imports.
 pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob: &'static [u8]) {
@@ -111,15 +206,24 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
     let verify_pre = verify_linker.instantiate_pre(&verify_module).unwrap();
     let verify_pre_for_service = verify_pre.clone();
 
+    // Native host-function trace shared by every host callback below.
+    let trace: HostTrace = Arc::new(Mutex::new(Vec::new()));
+
     // jam-render imports the console external from the host; capture it.
+    let trace_for_console = Arc::clone(&trace);
     let mut render_linker: Linker<HostState, String> = Linker::new();
     render_linker
         .define_typed(
             "corevm_yield_console_data_ext",
-            |caller: Caller<HostState>, stream: u32, address: u32, len: u32| -> Result<(), String> {
+            move |caller: Caller<HostState>, stream: u32, address: u32, len: u32| -> Result<(), String> {
                 if stream != 1 {
                     return Err(format!("unexpected console stream: {stream}"));
                 }
+                trace_for_console
+                    .lock()
+                    .unwrap()
+                    .push(HostCall::Console { stream, len: len as usize });
+                log::info!("host call corevm_yield_console_data_ext stream={stream} len={len}");
                 let bytes = caller
                     .instance
                     .read_memory(address, len)
@@ -137,11 +241,13 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
 
     // Link the service's imports to the exported functions of the two Zig
     // blobs. The service itself never decodes the jam-codec bytes.
+    let trace_for_verify = Arc::clone(&trace);
     let mut service_linker: Linker<(), String> = Linker::new();
     service_linker
         .define_typed(
             "slh_dsa_verify",
             move |caller: Caller<()>, pk_ptr: u32, sig_ptr: u32, msg_ptr: u32, msg_len: u32| -> Result<u32, String> {
+                log::info!("host call slh_dsa_verify pk={pk_ptr} sig={sig_ptr} msg={msg_ptr} msg_len={msg_len}");
                 // Translate the service's pointers into the verifier instance's
                 // scratch memory; instances have separate address spaces.
                 let pk = caller
@@ -175,20 +281,32 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
                 verify_instance
                     .write_memory(v_msg, &msg)
                     .map_err(|err| format!("write msg failed: {err}"))?;
-                verify_instance
+                let verified = verify_instance
                     .call_typed_and_get_result::<u32, (u32, u32, u32, u32)>(
                         &mut (),
                         "slh_dsa_verify",
                         (v_pk, v_sig, v_msg, msg.len() as u32),
                     )
-                    .map_err(|err| format!("slh_dsa_verify failed: {err:?}"))
+                    .map_err(|err| format!("slh_dsa_verify failed: {err:?}"))?;
+                trace_for_verify.lock().unwrap().push(HostCall::Verify {
+                    msg_len: msg.len(),
+                    verified,
+                });
+                log::info!("host call slh_dsa_verify returned {verified}");
+                Ok(verified)
             },
         )
         .unwrap();
+    let trace_for_render = Arc::clone(&trace);
     service_linker
         .define_typed(
             "jam_render_signed_ext",
             move |caller: Caller<()>, signed_ptr: u32, signed_len: u32, format: u32| -> Result<u32, String> {
+                trace_for_render.lock().unwrap().push(HostCall::RenderSigned {
+                    signed_len: signed_len as usize,
+                    format,
+                });
+                log::info!("host call jam_render_signed_ext signed_len={signed_len} format={format}");
                 let signed = caller
                     .instance
                     .read_memory(signed_ptr, signed_len)
@@ -207,6 +325,8 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
                 let status = render_instance
                     .call_typed_and_get_result::<u32, (u32, u32, u32)>(&mut state, "jam_render_signed_ext", (r_scratch, signed_len, format))
                     .map_err(|err| format!("jam_render_signed_ext failed: {err:?}"))?;
+                trace_for_render.lock().unwrap().push(HostCall::RenderSignedReturned { status });
+                log::info!("host call jam_render_signed_ext returned {status}");
                 let rendered = String::from_utf8_lossy(&state.output).into_owned();
                 *last_render_for_host.lock().unwrap() = Some(rendered);
                 Ok(status)
@@ -288,11 +408,15 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
     service_instance.write_memory(signed_addr, &signed_encoded).unwrap();
 
     // 1. Service calls Zig slh_dsa_verify via its import.
+    let _ = take_trace(&trace);
     let verified = service_instance
         .call_typed_and_get_result::<u32, (u32, u32, u32, u32)>(&mut (), "service_verify", (pk_addr, sig_addr, msg_addr, data.len() as u32))
         .unwrap();
+    let calls = take_trace(&trace);
     println!("service_verify (valid): {verified}");
+    println!("  host trace: {}", describe_trace(&calls));
     assert_eq!(verified, 1);
+    assert_verify_trace(&calls, data.len(), 1);
 
     let mut bad_signature = signature;
     bad_signature[0] ^= 0xff;
@@ -300,13 +424,17 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
     let verified = service_instance
         .call_typed_and_get_result::<u32, (u32, u32, u32, u32)>(&mut (), "service_verify", (pk_addr, sig_addr, msg_addr, data.len() as u32))
         .unwrap();
+    let calls = take_trace(&trace);
     println!("service_verify (corrupted): {verified}");
+    println!("  host trace: {}", describe_trace(&calls));
     assert_eq!(verified, 0);
+    assert_verify_trace(&calls, data.len(), 0);
     service_instance.write_memory(sig_addr, &signature).unwrap();
 
     // 2. Service calls Zig jam_render_signed_ext via its import for TOML/JSON.
     for (format, name) in [(0u32, "toml"), (1u32, "json")] {
         *last_render.lock().unwrap() = None;
+        let _ = take_trace(&trace);
         let status = service_instance
             .call_typed_and_get_result::<u32, (u32, u32, u32)>(
                 &mut (),
@@ -314,19 +442,23 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
                 (signed_addr, signed_encoded.len() as u32, format),
             )
             .unwrap();
+        let calls = take_trace(&trace);
         assert_eq!(status, 0, "render status {status} for {name}");
         let rendered = last_render.lock().unwrap().take().unwrap();
         println!("--- signed {name} ---");
+        println!("  host trace: {}", describe_trace(&calls));
         print!("{rendered}");
         assert!(rendered.contains("signature = \"0x") || rendered.contains("\"signature\": \"0x"));
         assert!(rendered.contains("auth_code_host = 42") || rendered.contains("\"auth_code_host\": 42"));
         assert!(rendered.contains("gas_limit = 5000000") || rendered.contains("\"gas_limit\": 5000000"));
+        assert_render_trace(&calls, signed_encoded.len(), format, rendered.len());
     }
 
     // 3. Combined service path: verify through slh_dsa_verify, then render
     // through jam_render_signed_ext, all inside the service.
     for (format, name) in [(0u32, "toml"), (1u32, "json")] {
         *last_render.lock().unwrap() = None;
+        let _ = take_trace(&trace);
         let packed = u64::from(format) << 32 | u64::from(data.len() as u32);
         let status = service_instance
             .call_typed_and_get_result::<u32, (u32, u32, u32, u64, u32, u32)>(
@@ -335,9 +467,13 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
                 (pk_addr, sig_addr, msg_addr, packed, signed_addr, signed_encoded.len() as u32),
             )
             .unwrap();
+        let calls = take_trace(&trace);
         assert_eq!(status, 0, "combined status {status} for {name}");
         let rendered = last_render.lock().unwrap().take().unwrap();
+        println!("--- combined {name} host trace ---");
+        println!("  {}", describe_trace(&calls));
         assert!(rendered.contains("signature = \"0x") || rendered.contains("\"signature\": \"0x"));
+        assert_combined_trace(&calls, data.len(), signed_encoded.len(), format, rendered.len());
     }
 
     // A bad signature makes the combined path fail before rendering.
@@ -345,6 +481,7 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
     bad_signature[0] ^= 0xff;
     service_instance.write_memory(sig_addr, &bad_signature).unwrap();
     *last_render.lock().unwrap() = None;
+    let _ = take_trace(&trace);
     let packed = u64::from(0u32) << 32 | u64::from(data.len() as u32);
     let status = service_instance
         .call_typed_and_get_result::<u32, (u32, u32, u32, u64, u32, u32)>(
@@ -353,8 +490,18 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
             (pk_addr, sig_addr, msg_addr, packed, signed_addr, signed_encoded.len() as u32),
         )
         .unwrap();
+    let calls = take_trace(&trace);
+    println!("--- combined corrupted signature host trace ---");
+    println!("  {}", describe_trace(&calls));
     assert_eq!(status, 0x100);
     assert!(last_render.lock().unwrap().is_none());
+    assert_eq!(
+        calls,
+        vec![HostCall::Verify {
+            msg_len: data.len(),
+            verified: 0,
+        }]
+    );
 
     println!("All signed jam-service checks passed.");
 }
