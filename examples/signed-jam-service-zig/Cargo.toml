@@ -1,0 +1,8 @@
+[package]
+name = "signed-jam-service-zig-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+signed-jam-service-host-common = { path = "../signed-jam-service-common" }

@@ -1820,10 +1820,24 @@ checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
 name = "signed-jam-service-host"
 version = "0.1.0"
 dependencies = [
+ "signed-jam-service-host-common",
+]
+
+[[package]]
+name = "signed-jam-service-host-common"
+version = "0.1.0"
+dependencies = [
  "env_logger",
  "fips205",
  "jam-codec",
  "polkavm",
+]
+
+[[package]]
+name = "signed-jam-service-zig-host"
+version = "0.1.0"
+dependencies = [
+ "signed-jam-service-host-common",
 ]
 
 [[package]]
