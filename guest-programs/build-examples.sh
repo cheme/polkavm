@@ -30,3 +30,4 @@ function build_example () {
 }
 
 build_example "example-hello-world"
+build_example "signed-jam-service"

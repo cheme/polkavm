@@ -1,0 +1,11 @@
+[package]
+name = "signed-jam-service-host"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+env_logger = { version = "0.10.0", default-features = false }
+fips205 = { version = "0.5.0", default-features = false, features = ["slh-dsa-shake-128f"] }
+jam-codec = { version = "0.1.2", features = ["derive"] }
+polkavm = { path = "../../crates/polkavm" }
