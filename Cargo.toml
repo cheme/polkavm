@@ -24,6 +24,7 @@ members = [
     "examples/signed-jam-service",
     "examples/signed-jam-service-common",
     "examples/signed-jam-service-zig",
+    "examples/linking-service",
     "benches",
 ]
 
