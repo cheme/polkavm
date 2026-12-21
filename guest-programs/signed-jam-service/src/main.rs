@@ -23,7 +23,7 @@ extern "C" fn service_scratch_len() -> u32 {
     SCRATCH_LEN as u32
 }
 
-// Exposed functions of the two Zig service blobs. This service never decodes
+// Exposed functions of the two service blobs. This service never decodes
 // the jam-codec payload; it only forwards pointers and lengths.
 #[polkavm_derive::polkavm_import]
 extern "C" {
