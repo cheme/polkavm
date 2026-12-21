@@ -28,6 +28,7 @@ struct LinkingState {
     /// new root.
     store: Store,
     /// Root stored during accumulation by the new host function.
+    /// TODO @cheme useless should be accessed from store
     stored_root: [u8; 32],
 }
 
@@ -35,7 +36,9 @@ impl Default for LinkingState {
     fn default() -> Self {
         Self {
             blobs: HashMap::new(),
+            // TODO @cheme should init EMPTY_HASH at root: implem of default/empty need change
             store: Store::new(),
+            // TODO @cheme should be accessed from store
             stored_root: EMPTY_HASH,
         }
     }
@@ -79,6 +82,7 @@ fn register_pvm(instance: &mut Instance<LinkingState, String>, state: &mut Linki
 
 fn proof_bundle(root: &[u8; 32], proof: &Proof) -> [u8; PROOF_BUNDLE_LEN] {
     let mut bundle = [0u8; PROOF_BUNDLE_LEN];
+    // TODO @cheme why pass root in bundle, not usefull...
     bundle[0..32].copy_from_slice(root);
     bundle[32..].copy_from_slice(&proof.encode());
     bundle
@@ -113,6 +117,15 @@ fn get_function_pointer(
     ((packed >> 32) as u32, packed as u32)
 }
 
+// TODO @cheme this is not really what is needed, accumulate should have a root proof to check
+// against its state, and error if not checked (associated refine payload would be discard, but not
+// needed for example), accumulate would also possibly update state root like here: when register
+// was call.
+// need to have register, stack new root on message and get fn stack fn result and proof root on
+// the message to pass to accumulate . tHen accumulate just process this list of message (no need
+// to encode to payload, makes sense enough).
+// For refine we pass a list of the calls to be mapped into this list of message. TODO refactor to two
+// exports refine and accumulate only? like in jam, and use encoded payload too?? maybe
 fn accumulate(instance: &mut Instance<LinkingState, String>, state: &mut LinkingState, scratch_ptr: u32, new_root: &[u8; 32]) -> u32 {
     let root_ptr = write_bytes(instance, scratch_ptr, &mut 0, new_root);
     let status = instance
@@ -216,6 +229,7 @@ fn main() {
 
                 let pointer = export.program_counter().0;
                 println!("host get_function_pointer({pvm_name:?}, {func_name:?}) -> 0x{pointer:x}");
+                // TODO @cheme would make more sense and less sec risk by returning some ids
                 Ok(pack_pointer(STATUS_OK, pointer))
             },
         )
@@ -231,6 +245,8 @@ fn main() {
                 let mut root = [0u8; 32];
                 root.copy_from_slice(&bytes);
                 caller.user_data.stored_root = root;
+                // TODO @cheme does not really work, we should just update with new module and
+                // other: so just by declaring -> this should be removed.
                 println!("host store_root({}) -> stored during accumulation", hex(&root));
                 Ok(STATUS_OK)
             },
@@ -240,6 +256,7 @@ fn main() {
         .define_typed(
             "host_linking_get_stored_root",
             |caller: Caller<LinkingState>, out_ptr: u32| -> Result<u32, String> {
+                // TODO @cheme should be from store
                 let root = caller.user_data.stored_root;
                 caller
                     .instance
@@ -259,6 +276,7 @@ fn main() {
     let scratch_len = linking_instance
         .call_typed_and_get_result::<u32, ()>(&mut state, "linking_scratch_len", ())
         .unwrap() as usize;
+    // makes little sense...
     assert!(scratch_len >= 1024);
 
     // 1. Function pointer access asserts the blob was registered: without a
@@ -274,6 +292,7 @@ fn main() {
         &mut linking_instance,
         &mut state,
         scratch_ptr,
+        // and poof
         "slh-dsa-verify",
         "slh_dsa_scratch_len",
         &bogus_bundle,

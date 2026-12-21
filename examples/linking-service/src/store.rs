@@ -6,6 +6,8 @@
 //! Keys map to tree indices via `tree_index_from_key`; leaves hash the value
 //! hash together with the key. Proofs are fixed-size sibling paths plus the
 //! value hash, matching `src/example/store.zig` in the Zig service.
+//! TODO @cheme these kind of small, target oriented, merkle collections quite usefull, a better
+//! one could make sense.
 
 use blake2b_simd::State as Blake2bState;
 use std::collections::BTreeMap;
