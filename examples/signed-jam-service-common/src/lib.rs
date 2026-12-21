@@ -4,6 +4,8 @@
 //! forwarding service blob (Rust or Zig) that imports the two Zig exports. The
 //! service blob never decodes the jam-codec payload; the host only wires its
 //! imports to the other blobs and drives its exports.
+//! TODO @cheme reuse code from jam-render and slh-dsa-verify (most of this
+//! is huge code redundancy!!).
 
 use fips205::slh_dsa_shake_128f::KG;
 use fips205::traits::{KeyGen, SerDes, Signer};
@@ -88,12 +90,17 @@ impl CryptoRng for DeterministicRng {}
 
 #[derive(Default)]
 pub struct HostState {
+    // TODO @cheme same as jam render: should be println directly.
+    // TODO @cheme actually host state would be only part of the module
+    // call? or single host state for all? likely single host state
+    // for all so should be imported from jam-render.
     pub output: Vec<u8>,
 }
 
 /// One native Rust host-function call observed while driving the linked guest
 /// services. The trace records calls in execution order so each scenario can
 /// assert that the guest took the expected path.
+/// TODO @cheme check trace displayed, does it make sense?
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostCall {
     /// The service called the `slh_dsa_verify` host function.
@@ -112,6 +119,10 @@ fn take_trace(trace: &HostTrace) -> Vec<HostCall> {
     std::mem::take(&mut *trace.lock().unwrap())
 }
 
+// TODO @cheme ai cannot do proper stdout and put crazy buffer everywhe, use writer
+// here and write in stdout on call...
+// input could be an iterator of HostCall to be able to stream it too, yet this is
+// just a dummy example, doesn’t really matter.
 fn describe_trace(trace: &[HostCall]) -> String {
     let mut out = String::from("[");
     let mut first = true;
@@ -131,7 +142,7 @@ fn describe_trace(trace: &[HostCall]) -> String {
                 index += 1;
             }
             HostCall::Console { .. } => {
-                // Collapse a run of console writes into one entry.
+                // Collapse a run of consecutive console writes into one entry.
                 let mut chunks = 0usize;
                 let mut bytes = 0usize;
                 while let Some(HostCall::Console { stream, len }) = trace.get(index) {
@@ -456,6 +467,8 @@ pub fn run(verify_blob: &'static [u8], render_blob: &'static [u8], service_blob:
 
     // 3. Combined service path: verify through slh_dsa_verify, then render
     // through jam_render_signed_ext, all inside the service.
+    // TODO @cheme only call this? too much code here, or make utility functino and factor rpoperly
+    // with other services!.
     for (format, name) in [(0u32, "toml"), (1u32, "json")] {
         *last_render.lock().unwrap() = None;
         let _ = take_trace(&trace);

@@ -3,6 +3,8 @@ use fips205::traits::{KeyGen, SerDes, Signer};
 use fips205::{CryptoRng, RngCore};
 use polkavm::{Config, Engine, Linker, Module, ProgramBlob};
 
+// TODO @cheme rename, eg StaticRngForTesting: do not give the idea this code
+// could be fine at all.
 struct DeterministicRng;
 
 impl RngCore for DeterministicRng {
@@ -39,6 +41,8 @@ fn main() {
     let mut linker: Linker = Linker::new();
     let instance_pre = linker.instantiate_pre(&module).unwrap();
     let mut instance = instance_pre.instantiate().unwrap();
+    // TODO @cheme have ai find explanations for this line, do we want to trigger deref_mut, that is terrible
+    // style.
     let _ = &mut linker;
 
     let public_key_len = instance
@@ -56,7 +60,7 @@ fn main() {
 
     println!("guest SLH-DSA-SHAKE-128f sizes: public_key={public_key_len}, signature={signature_len}, scratch={scratch_len}");
 
-    // Deterministic SLH-DSA key pair and signatures created with the Rust fips205 crate.
+    // Deterministic test only SLH-DSA key pair and signatures created with the Rust fips205 crate.
     let (public_key, signing_key) = KG::keygen_from_seed(&[0x11u8; 16], &[0x22u8; 16], &[0x33u8; 16]);
     let public_key_bytes = public_key.into_bytes();
 
@@ -71,11 +75,15 @@ fn main() {
     let signature_addr = public_key_addr + public_key_len as u32;
     let message_addr = signature_addr + signature_len as u32;
     let context_addr = message_addr + message.len() as u32;
+    // TODO @cheme have ai rewrite this to make it  clearer it is comparing written less than
+    // scratch buf... this is terrible style testing two different things in a single line.
     assert!(context_addr as usize + context.len() <= scratch_ptr as usize + scratch_len);
 
     instance.write_memory(public_key_addr, &public_key_bytes).unwrap();
     instance.write_memory(signature_addr, &signature).unwrap();
     instance.write_memory(message_addr, message).unwrap();
+    // TODO @cheme shouldn’t context be b"" for signature?? is check done properly, should
+    // error, no ? seing the proto it is very likely context is simply not passed to verify.
     instance.write_memory(context_addr, context).unwrap();
 
     let result = instance
@@ -101,6 +109,7 @@ fn main() {
     instance.write_memory(message_addr, message).unwrap();
 
     instance.write_memory(signature_addr, &context_signature).unwrap();
+    // TODO @cheme only write context here, writing at start is confusing
     let result = instance
         .call_typed_and_get_result::<u32, (u32, u32, u32, u32, u32, u32)>(
             &mut (),

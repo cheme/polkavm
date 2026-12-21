@@ -57,6 +57,8 @@ extern "C" fn service_verify_and_render(
     let format = (msg_len_and_format >> 32) as u32;
     let verified = unsafe { slh_dsa_verify(pk_ptr, sig_ptr, msg_ptr, msg_len) };
     if verified != 1 {
+        // TODO @cheme would need better mgmt with proper constants: or at least what is verified,
+        // likely error enum, make utility function doing this next line related to the expected error.
         return 0x100 | (verified & 0xff);
     }
     unsafe { jam_render_signed_ext(signed_ptr, signed_len, format) }
