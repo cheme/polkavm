@@ -1632,6 +1632,10 @@ println!("parsing version {:?}", version);
     if flags != 0 {
         return Err(format!("found unsupported flags: 0x{flags:x}"));
     }
+    let extras_length = b.read_u32()?;
+    for _ in 0..extras_length {
+        _ = b.read_byte()?;
+    }
 
     Ok(ExternMetadata {
         index,
